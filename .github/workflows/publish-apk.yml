@@ -1,0 +1,74 @@
+name: publish-apk
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "Public URL of the APK (direct link or Google Drive link)"
+        required: true
+        type: string
+      tag:
+        description: "Release tag, e.g. v4.34.131"
+        required: true
+        type: string
+      version:
+        description: "App version name, e.g. 4.34.131 (defaults to the tag without v)"
+        required: false
+        type: string
+      vc:
+        description: "versionCode, used in the release title, e.g. 337"
+        required: false
+        type: string
+      notes:
+        description: "Release description text (optional, left empty when blank)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download APK
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+          TAG: ${{ inputs.tag }}
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION_INPUT:-${TAG#v}}"
+          OUT="out/LinguaStochos-${VERSION}.apk"
+          mkdir -p out
+          case "$APK_URL" in
+            *drive.google.com*|*docs.google.com*)
+              python3 -m pip install --quiet --disable-pip-version-check gdown
+              gdown --fuzzy "$APK_URL" -O "$OUT"
+              ;;
+            *)
+              curl -fL --retry 3 --retry-delay 5 -o "$OUT" "$APK_URL"
+              ;;
+          esac
+          ls -l "$OUT"
+          md5sum "$OUT"
+      - name: Publish or attach
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          VERSION_INPUT: ${{ inputs.version }}
+          VC: ${{ inputs.vc }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION_INPUT:-${TAG#v}}"
+          OUT="out/LinguaStochos-${VERSION}.apk"
+          if [ -n "${VC}" ]; then NAME="Lingua Stochos ${VERSION} (vc ${VC})"; else NAME="Lingua Stochos ${VERSION}"; fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$OUT" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --title "$NAME" --latest --repo "$GITHUB_REPOSITORY"
+          else
+            ARGS=("$TAG" "$OUT" --latest --title "$NAME" --repo "$GITHUB_REPOSITORY")
+            if [ -n "${NOTES}" ]; then ARGS+=(--notes "$NOTES"); fi
+            gh release create "${ARGS[@]}"
+          fi
